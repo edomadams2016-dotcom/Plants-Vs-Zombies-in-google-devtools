@@ -1,0 +1,366 @@
+// --- Plants vs. Zombies: Plaintext Economy & Visual Fix Edition ---
+(function() {
+    const LANES = 5;
+    const COLS = 9;
+    
+    let gameState = {
+        screen: 'MENU', 
+        sun: 100, // Kept at 100 starting sun per instructions
+        score: 0,
+        lawn: Array.from({ length: LANES }, () => Array(COLS).fill('.')),
+        mowers: Array.from({ length: LANES }, () => ({ state: 'ready', col: 0 })),
+        zombies: [],
+        projectiles: [],
+        cursor: { lane: 0, col: 0 }, 
+        selectedSeed: 'Sunflower', 
+        seeds: {
+            'Sunflower': { cost: 50, label: 'O', hp: 2, hotkey: '1' },
+            'Peashooter': { cost: 100, label: '☘', hp: 2, hotkey: '2' },
+            'WallNut': { cost: 50, label: '☖', hp: 8, hotkey: '3' },
+            'CherryBomb': { cost: 150, label: '☄', hp: 1, hotkey: '4' },
+            'PotatoMine': { cost: 25, label: '⚓︎', hp: 1, hotkey: '5' }
+        },
+        gameInterval: null,
+        spawnRate: 0.14,
+        tickCount: 0,
+        lastRenderString: ""
+    };
+
+    function render(force = false) {
+        let lines = [];
+
+        if (gameState.screen === 'MENU') {
+            lines.push("========================================");
+            lines.push("        PLANTS VS ZOMBIES               ");
+            lines.push("   (CONSOLE CONSOLE PLAINTEXT EDITION)  ");
+            lines.push("========================================");
+            lines.push("");
+            lines.push("  -> Click on the webpage viewport first,");
+            lines.push("     then press [ S ] to Start the Game! ");
+            lines.push("");
+            lines.push("========================================");
+        } 
+        else if (gameState.screen === 'PLAYING') {
+            lines.push("=== PLANTS VS ZOMBIES (PLAINTEXT) ===");
+            lines.push(`SUN: ${gameState.sun}   |   SCORE: ${gameState.score}`);
+            
+            let seedText = "Packets: ";
+            Object.keys(gameState.seeds).forEach(name => {
+                let seed = gameState.seeds[name];
+                let activeMarker = gameState.selectedSeed === name ? ">" : " ";
+                let sunStatus = gameState.sun >= seed.cost ? "" : "($)";
+                seedText += `${activeMarker}[${seed.hotkey}:${seed.label} ${seed.cost}${sunStatus}] `;
+            });
+            let shovelMarker = gameState.selectedSeed === 'Shovel' ? ">" : " ";
+            seedText += `${shovelMarker}[6:X Shovel]`;
+            
+            lines.push(seedText);
+            lines.push("-".repeat(50));
+
+            let displayLawn = Array.from({ length: LANES }, (_, l) => [...gameState.lawn[l]]);
+            
+            gameState.projectiles.forEach(p => {
+                if (p.col < COLS && displayLawn[p.lane][p.col] === '.') {
+                    displayLawn[p.lane][p.col] = 'Ο'; 
+                }
+            });
+
+            gameState.zombies.forEach(z => {
+                let currentCol = Math.floor(z.col);
+                if (currentCol >= 0 && currentCol < COLS) {
+                    let cell = displayLawn[z.lane][currentCol];
+                    if (cell === '.' || cell === 'Ο' || cell === '⦁') {
+                        displayLawn[z.lane][currentCol] = '☠';
+                    } else if (cell.type) {
+                        displayLawn[z.lane][currentCol] = '⚡'; 
+                    }
+                }
+            });
+
+            displayLawn.forEach((lane, lIndex) => {
+                let laneCells = lane.map((cell, cIndex) => {
+                    if (gameState.cursor.lane === lIndex && gameState.cursor.col === cIndex) {
+                        return gameState.selectedSeed === 'Shovel' ? '⚡ ' : '⊗ ';
+                    }
+                    
+                    if (cell.type === 'Sunflower') {
+                        return cell.hasSun ? 'O⦁' : 'O '; 
+                    }
+                    if (cell.type === 'Peashooter') return '☘ ';
+                    if (cell.type === 'WallNut') return '☖ ';
+                    if (cell.type === 'PotatoMine') return cell.armed ? '⚓︎ ' : '? ';
+                    if (cell === '⦁') return '⦁ ';
+                    if (cell === 'Ο') return 'Ο ';
+                    if (cell === '☠') return '☠ ';
+                    if (cell === '⚡') return '⚡ ';
+                    return '. '; 
+                });
+
+                let mowerIcon = "   ";
+                let mower = gameState.mowers[lIndex];
+                if (mower.state === 'ready') {
+                    mowerIcon = " > ";
+                } else if (mower.state === 'triggered') {
+                    mowerIcon = " >>";
+                    if (mower.col >= 0 && mower.col < COLS) {
+                        laneCells[mower.col] = '>>';
+                    }
+                }
+
+                lines.push(`L${lIndex + 1}:${mowerIcon} ${laneCells.join(' ')}`);
+            });
+
+            lines.push("-".repeat(50));
+            lines.push("[CONTROLS] Hover ⊗ over falling sun ⦁ to harvest automatically.\n[HOTKEYS] 1:O | 2:☘ | 3:☖ | 4:☄ | 5:⚓︎ | 6:X Shovel");
+        }
+
+        let currentRenderString = lines.join("\n");
+        if (currentRenderString !== gameState.lastRenderString || force) {
+            console.clear();
+            console.log(currentRenderString);
+            gameState.lastRenderString = currentRenderString;
+        }
+    }
+
+    function checkSunCollection() {
+        if (gameState.screen !== 'PLAYING') return;
+        let l = gameState.cursor.lane;
+        let c = gameState.cursor.col;
+        let cell = gameState.lawn[l][c];
+
+        if (cell === '⦁') {
+            gameState.lawn[l][c] = '.';
+            gameState.sun += 25;
+            render(true);
+        }
+        else if (cell && cell.type === 'Sunflower' && cell.hasSun) {
+            cell.hasSun = false; 
+            gameState.sun += 25;
+            render(true);
+        }
+    }
+
+    function handleMouseMove(e) {
+        if (gameState.screen !== 'PLAYING') return;
+
+        let width = window.innerWidth;
+        let height = window.innerHeight;
+
+        let col = Math.floor((e.clientX / width) * COLS);
+        let lane = Math.floor((e.clientY / height) * LANES);
+
+        let newCol = Math.max(0, Math.min(COLS - 1, col));
+        let newLane = Math.max(0, Math.min(LANES - 1, lane));
+
+        if (newCol !== gameState.cursor.col || newLane !== gameState.cursor.lane) {
+            gameState.cursor.col = newCol;
+            gameState.cursor.lane = newLane;
+            checkSunCollection(); 
+            render();
+        }
+    }
+
+    function handleMouseClick() {
+        if (gameState.screen !== 'PLAYING') return;
+
+        let l = gameState.cursor.lane;
+        let c = gameState.cursor.col;
+
+        if (gameState.selectedSeed === 'Shovel') {
+            if (gameState.lawn[l][c] !== '.' && gameState.lawn[l][c] !== '⦁') {
+                gameState.lawn[l][c] = '.'; 
+                render(true);
+            }
+            return;
+        }
+
+        let seed = gameState.seeds[gameState.selectedSeed];
+        if (gameState.sun < seed.cost) return;
+        if (gameState.lawn[l][c] !== '.') return; 
+
+        gameState.sun -= seed.cost;
+
+        if (gameState.selectedSeed === 'CherryBomb') {
+            triggerCherryExplosion(l, c);
+            render(true);
+            return;
+        }
+
+        gameState.lawn[l][c] = { 
+            type: gameState.selectedSeed, 
+            hp: seed.hp,
+            plantedTick: gameState.tickCount,
+            armed: false,
+            hasSun: false
+        };
+        render(true);
+    }
+
+    function handleKeyPress(e) {
+        let key = e.key.toLowerCase();
+
+        if (gameState.screen === 'MENU') {
+            if (key === 's') {
+                gameState.screen = 'PLAYING';
+                render(true);
+            }
+            return;
+        }
+
+        if (gameState.screen === 'PLAYING') {
+            Object.keys(gameState.seeds).forEach(name => {
+                if (key === gameState.seeds[name].hotkey) {
+                    gameState.selectedSeed = name;
+                    render(true);
+                }
+            });
+
+            if (key === '6') {
+                gameState.selectedSeed = 'Shovel';
+                render(true);
+            }
+        }
+    }
+
+    if (window._pvzMove) window.removeEventListener('mousemove', window._pvzMove);
+    if (window._pvzClick) window.removeEventListener('click', window._pvzClick);
+    if (window._pvzKey) window.removeEventListener('keydown', window._pvzKey);
+
+    window._pvzMove = handleMouseMove;
+    window._pvzClick = handleMouseClick;
+    window._pvzKey = handleKeyPress;
+    
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('click', handleMouseClick);
+    window.addEventListener('keydown', handleKeyPress);
+
+    function triggerCherryExplosion(targetLane, targetCol) {
+        gameState.zombies = gameState.zombies.filter(z => {
+            let zCol = Math.floor(z.col);
+            let insideBlastRadius = Math.abs(z.lane - targetLane) <= 1 && Math.abs(zCol - targetCol) <= 1;
+            if (insideBlastRadius) gameState.score += 100;
+            return !insideBlastRadius;
+        });
+    }
+
+    function gameTick() {
+        if (gameState.screen !== 'PLAYING') return;
+
+        gameState.tickCount++;
+        
+        if (gameState.tickCount % 12 === 0) {
+            let randLane = Math.floor(Math.random() * LANES);
+            let randCol = Math.floor(Math.random() * (COLS - 2)) + 1; 
+            if (gameState.lawn[randLane][randCol] === '.') {
+                gameState.lawn[randLane][randCol] = '⦁';
+            }
+        }
+
+        gameState.mowers.forEach((mower, laneIdx) => {
+            if (mower.state === 'triggered') {
+                mower.col++;
+                gameState.zombies = gameState.zombies.filter(z => {
+                    if (z.lane === laneIdx && Math.floor(z.col) === mower.col) {
+                        gameState.score += 100;
+                        return false; 
+                    }
+                    return true;
+                });
+                if (mower.col >= COLS) mower.state = 'used'; 
+            }
+        });
+
+        for (let l = 0; l < LANES; l++) {
+            for (let c = 0; c < COLS; c++) {
+                let plant = gameState.lawn[l][c];
+                if (!plant.type) continue;
+
+                if (plant.type === 'Sunflower') {
+                    if ((gameState.tickCount - plant.plantedTick) % 8 === 0) {
+                        plant.hasSun = true; 
+                    }
+                }
+
+                if (plant.type === 'Peashooter' && gameState.tickCount % 2 === 0) {
+                    if (gameState.zombies.some(z => z.lane === l && z.col > c)) {
+                        gameState.projectiles.push({ lane: l, col: c + 1 });
+                    }
+                }
+
+                if (plant.type === 'PotatoMine' && !plant.armed) {
+                    if (gameState.tickCount - plant.plantedTick >= 3) {
+                        plant.armed = true;
+                    }
+                }
+            }
+        }
+
+        gameState.projectiles.forEach(p => p.col++);
+        gameState.projectiles = gameState.projectiles.filter(p => {
+            if (p.col >= COLS) return false;
+            let hitZombie = gameState.zombies.find(z => z.lane === p.lane && Math.floor(z.col) === p.col);
+            if (hitZombie) {
+                hitZombie.hp--;
+                return false;
+            }
+            return true;
+        });
+
+        let gameOver = false;
+
+        gameState.zombies.forEach(z => {
+            let currentCol = Math.floor(z.col);
+            
+            if (currentCol < 0) {
+                let mower = gameState.mowers[z.lane];
+                if (mower.state === 'ready') {
+                    mower.state = 'triggered';
+                    mower.col = -1;
+                    z.hp = 0; 
+                } else if (mower.state === 'used' || mower.state === 'triggered') {
+                    gameOver = true; 
+                }
+            } else if (currentCol < COLS && gameState.lawn[z.lane][currentCol].type) {
+                let plant = gameState.lawn[z.lane][currentCol];
+                
+                if (plant.type === 'PotatoMine' && plant.armed) {
+                    z.hp = 0; 
+                    gameState.lawn[z.lane][currentCol] = '.'; 
+                } else {
+                    if (gameState.tickCount % 2 === 0) {
+                        plant.hp--;
+                        if (plant.hp <= 0) gameState.lawn[z.lane][currentCol] = '.';
+                    }
+                }
+            } else {
+                z.col -= 0.12; 
+            }
+        });
+
+        gameState.zombies = gameState.zombies.filter(z => z.hp > 0);
+
+        // Updated Spawning Engine: Only allows a maximum of 1 active zombie on the lawn at any given time
+        if (gameState.zombies.length === 0 && Math.random() < gameState.spawnRate && gameState.tickCount > 2) {
+            gameState.zombies.push({ lane: Math.floor(Math.random() * LANES), col: COLS - 1, hp: 3 });
+        }
+
+        checkSunCollection(); 
+        render();
+
+        if (gameOver) {
+            gameState.screen = 'GAMEOVER';
+            clearInterval(gameState.gameInterval);
+            window.removeEventListener('mousemove', window._pvzMove);
+            window.removeEventListener('click', window._pvzClick);
+            window.removeEventListener('keydown', window._pvzKey);
+            console.clear();
+            console.log("=== THE ZOMBIES ATE YOUR BRAINS! GAME OVER! ===");
+        }
+    }
+
+    if (window.pvzLoop) clearInterval(window.pvzLoop);
+    gameState.gameInterval = setInterval(gameTick, 350); 
+    window.pvzLoop = gameState.gameInterval;
+
+    render(true);
+})();
